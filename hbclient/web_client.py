@@ -115,3 +115,116 @@ class HotbitClient:
         }
         resp = self._ws_post('wss://ws.hotbit.io/', self.ws_session, json=payload, encryption="gzip", identifiers={"id": 13})
         return resp.json()
+
+    def calculate_price(self, market, side, amount=0):
+        market = market.replace("/", "")
+        payload = {
+            "method": "depth.query",
+            "params": [market, 100, "1e-8"],
+            "id": 20
+        }
+        resp = self._ws_post('wss://ws.hotbit.io/', self.ws_session, json=payload, encryption="gzip", identifiers={"id": 20})
+        if side.lower() == "buy":
+            asks = resp.json()["result"]["asks"]
+            _amount = 0
+            for ask in asks:
+                if ask == None:
+                    break
+                _amount += float(ask[0]) * float(ask[1])
+                if _amount >= amount:
+                    sell_price = ask[0]
+                    break
+
+            return float(_truncate_decimal(Decimal(sell_price), self.precision_map[market]))
+        elif side.lower() == "sell":
+            bids = resp.json()["result"]["bids"]
+            _amount = 0
+            for bid in bids:
+                if bid == None:
+                    break
+                _amount += float(bid[0]) * float(bid[1])
+                if _amount >= amount:
+                    buy_price = bid[0]
+                    break
+
+            return float(_truncate_decimal(Decimal(buy_price), self.precision_map[market]))
+        else:
+            exit(f"hb-client | side must be 'buy' or 'sell'")
+
+    def list_markets(self):
+        resp = self.session.get("https://api.hotbit.io/api/v1/market.list")
+        if resp.json()["error"] != None:
+            print(resp.content)
+            exit(resp.status_code)
+        return resp.json()["result"]
+
+    def get_tickers(self):
+        resp = self.session.get("https://api.hotbit.io/api/v1/allticker")
+        return resp.json()["ticker"]
+
+    def cancel_order(self, market, order_id):
+        market = market.replace("/", "")
+        payload = {
+            "market": market.upper(),
+            "order_id": order_id
+        }
+        resp = self.session.post("https://www.hotbit.io/v1/order/cancel?platform=web", headers=self.headers, data=payload, cookies=self.cookies)
+        return resp.json()
+
+    def place_order(self, price, amount, market, side, type="LIMIT", hide=False, use_discount=False):
+        asks = self.get_order_book(market)["result"]["asks"]
+        decimals = 0
+        for ask in asks[:2]:
+            if "." in ask[1]:
+                decimals = len(ask[1].split(".")[1])
+
+        payload = {
+            "price": price,
+            "quantity": _truncate_decimal(amount, decimals),
+            "market": market,
+            "side": side.upper(),
+            "type": type.upper(),
+            "hide": hide,
+            "use_discount": use_discount
+        }
+        resp = self.session.post("https://www.hotbit.io/v1/order/create?platform=web", headers=self.headers, cookies=self.cookies, data=payload)
+        return resp.json()
+
+    def fetch_price(self, market):
+        market = market.replace("/", "")
+        payload = {
+            "method": "price.query",
+            "params": [market],
+            "id": 100
+        }
+        resp = self.ws_session.post('wss://ws.hotbit.io/', json=payload, encryption="gzip", identifiers={"id": 100})
+        return resp.json()
+
+    def get_trade_history(self, market, limit, last_id=0):
+        payload = {
+            "market": market,
+            "limit": limit,
+            "last_id": last_id
+        }
+        resp = self.session.post(f'https://api.hotbit.io/api/v1/market.deals?market={market}&limit={limit}&last_id={last_id}', data=payload, headers=self.headers, cookies=self.cookies)
+        return resp.json()
+
+    def subscribe_all_states(self, receiver):
+        payload = {
+            "method": "state.subscribeall",
+            "params": [],
+            "id": 402
+        }
+        self._ws_post('wss://ws.hotbit.io/', self.ws_session, json=payload, encryption="gzip", wait_for_response=False)
+
+        while True:
+            resp = self._ws_get('wss://ws.hotbit.io/', self.ws_session, encryption="gzip", identifiers={"id": 0})
+            receiver(resp.json())
+
+    def send_ws(self, payload):
+        resp = self._ws_post('wss://ws.hotbit.io/', self.ws_session, json=payload, encryption="gzip").text
+        return resp
+
+    def send_http(self, url, payload):
+        resp = self.session.post(url, json=payload).text
+        return resp
